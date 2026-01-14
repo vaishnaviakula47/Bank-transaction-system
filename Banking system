@@ -1,0 +1,162 @@
+package com.bank;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.stereotype.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.annotation.Transactional;
+
+import jakarta.persistence.*;
+import org.springframework.data.jpa.repository.*;
+import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
+
+import java.util.UUID;
+
+/* =========================
+   MAIN APPLICATION
+   ========================= */
+@SpringBootApplication
+public class BankingApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(BankingApplication.class, args);
+    }
+}
+
+/* =========================
+   ENTITY (BANK ACCOUNT)
+   ========================= */
+@Entity
+@Table(name = "account")
+class Account {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(unique = true)
+    private String accountNumber;
+
+    private String holderName;
+    private Double balance;
+
+    @Version
+    private int version; // Optimistic locking support
+
+    // Getters & Setters
+    public Long getId() { return id; }
+    public String getAccountNumber() { return accountNumber; }
+    public String getHolderName() { return holderName; }
+    public Double getBalance() { return balance; }
+
+    public void setAccountNumber(String accountNumber) {
+        this.accountNumber = accountNumber;
+    }
+    public void setHolderName(String holderName) {
+        this.holderName = holderName;
+    }
+    public void setBalance(Double balance) {
+        this.balance = balance;
+    }
+}
+
+/* =========================
+   REPOSITORY (CONCURRENCY CONTROL)
+   ========================= */
+interface AccountRepository extends JpaRepository<Account, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM Account a WHERE a.accountNumber = :acc")
+    Account findAccountForUpdate(@Param("acc") String acc);
+}
+
+/* =========================
+   SERVICE (BUSINESS LOGIC)
+   ========================= */
+@Service
+class BankService {
+
+    @Autowired
+    private AccountRepository repo;
+
+    /* -------------------------
+       ACCOUNT CREATION
+       ------------------------- */
+    @Transactional
+    public Account createAccount(String name, Double initialBalance) {
+
+        if (initialBalance < 0) {
+            throw new RuntimeException("Initial balance cannot be negative");
+        }
+
+        Account acc = new Account();
+        acc.setAccountNumber(UUID.randomUUID().toString());
+        acc.setHolderName(name);
+        acc.setBalance(initialBalance);
+
+        return repo.save(acc);
+    }
+
+    /* -------------------------
+       FUND TRANSFER (ACID)
+       ------------------------- */
+    @Transactional
+    public String transferMoney(String fromAcc, String toAcc, Double amount) {
+
+        if (amount <= 0) {
+            throw new RuntimeException("Invalid transfer amount");
+        }
+
+        Account sender = repo.findAccountForUpdate(fromAcc);
+        Account receiver = repo.findAccountForUpdate(toAcc);
+
+        if (sender == null || receiver == null) {
+            throw new RuntimeException("Account not found");
+        }
+
+        if (sender.getBalance() < amount) {
+            throw new RuntimeException("Insufficient balance");
+        }
+
+        // Debit & Credit
+        sender.setBalance(sender.getBalance() - amount);
+        receiver.setBalance(receiver.getBalance() + amount);
+
+        repo.save(sender);
+        repo.save(receiver);
+
+        return "Transfer Successful";
+    }
+}
+
+/* =========================
+   CONTROLLER (REST APIs)
+   ========================= */
+@RestController
+@RequestMapping("/bank")
+class BankController {
+
+    @Autowired
+    private BankService service;
+
+    /* Create Account */
+    @PostMapping("/create")
+    public Account createAccount(
+            @RequestParam String name,
+            @RequestParam Double balance) {
+
+        return service.createAccount(name, balance);
+    }
+
+    /* Transfer Money */
+    @PostMapping("/transfer")
+    public String transfer(
+            @RequestParam String fromAccount,
+            @RequestParam String toAccount,
+            @RequestParam Double amount) {
+
+        return service.transferMoney(fromAccount, toAccount, amount);
+    }
+}
